@@ -74,7 +74,7 @@ async function api(access, path, body) {
     headers: {Authorization: 'Bearer ' + access, 'Content-Type': 'application/json'},
     body: body && JSON.stringify(body)
   });
-  if (!r.ok) throw Error('Spotify ha dado el error ' + r.status + '.');
+   if (!r.ok) throw Error('Spotify ha dado el error ' + r.status + ' en ' + path + ': ' + (await r.text()));
   return r.json();
 }
 
