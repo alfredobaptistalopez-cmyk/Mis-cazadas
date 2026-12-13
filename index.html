@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mis cazadas</title>
+<style>
+:root{--bg:#eef0ff;--tx:#17145c;--ac:#4438d6;--on:#fff;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#121036;--tx:#eceaff;--ac:#8d83ff;--on:#121036}}
+body{background:var(--bg);color:var(--tx);font:17px/1.5 system-ui,sans-serif;max-width:26rem;margin:auto;padding:24px;text-align:center}
+button,input{font:inherit;box-sizing:border-box;width:100%;padding:12px;margin:6px 0;border-radius:10px;border:1px solid var(--ac)}
+button{background:var(--ac);color:var(--on);cursor:pointer}
+#cazar{width:12rem;height:12rem;border-radius:50%;font-size:2rem;margin:2rem auto;display:block}
+#cazar:disabled{opacity:.6}
+details{text-align:left;margin-top:2rem}
+</style>
+</head>
+<body>
+<h1>Mis cazadas</h1>
+<button id="cazar">Cazar</button>
+<p id="estado" role="status"></p>
+<details id="ajustes">
+<summary>Ajustes</summary>
+<input id="cid" placeholder="Client ID de Spotify">
+<input id="audd" placeholder="Token de AudD" type="password">
+<button id="conectar">Guardar y conectar Spotify</button>
+</details>
+<script>
+const $ = id => document.getElementById(id);
+const store = localStorage;
+const redirect = location.origin + location.pathname;
+const say = t => $('estado').textContent = t;
+$('cid').value = store.cid || '';
+$('audd').value = store.audd || '';
+if (!store.refresh || !store.audd) $('ajustes').open = true;
+
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=/g,'');
+
+$('conectar').onclick = async () => {
+  store.cid = $('cid').value.trim();
+  store.audd = $('audd').value.trim();
+  if (!store.cid || !store.audd) return say('Rellena los dos campos.');
+  const verifier = b64(crypto.getRandomValues(new Uint8Array(48)));
+  store.verifier = verifier;
+  const challenge = b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  location = 'https://accounts.spotify.com/authorize?' + new URLSearchParams({
+    client_id: store.cid, response_type: 'code', redirect_uri: redirect,
+    code_challenge_method: 'S256', code_challenge: challenge,
+    scope: 'playlist-read-private playlist-modify-private playlist-modify-public'
+  });
+};
+
+async function token(params) {
+  const r = await fetch('https://accounts.spotify.com/api/token', {
+    method: 'POST', body: new URLSearchParams({client_id: store.cid, ...params})
+  });
+  const d = await r.json();
+  if (!r.ok) throw Error('Spotify no ha autorizado. Vuelve a conectar en Ajustes.');
+  if (d.refresh_token) store.refresh = d.refresh_token;
+  return d.access_token;
+}
+
+const code = new URLSearchParams(location.search).get('code');
+if (code) {
+  history.replaceState(null, '', redirect);
+  token({grant_type:'authorization_code', code, redirect_uri:redirect, code_verifier:store.verifier})
+    .then(() => { $('ajustes').open = false; say('Spotify conectado.'); })
+    .catch(e => say(e.message));
+}
+
+async function api(access, path, body) {
+  const r = await fetch('https://api.spotify.com/v1' + path, {
+    method: body ? 'POST' : 'GET',
+    headers: {Authorization: 'Bearer ' + access, 'Content-Type': 'application/json'},
+    body: body && JSON.stringify(body)
+  });
+  if (!r.ok) throw Error('Spotify ha dado el error ' + r.status + '.');
+  return r.json();
+}
+
+async function playlist(access) {
+  for (let offset = 0; ; offset += 50) {
+    const d = await api(access, '/me/playlists?limit=50&offset=' + offset);
+    const found = d.items.find(p => p && p.name === 'Mis cazadas');
+    if (found) return found.id;
+    if (!d.next) break;
+  }
+  return (await api(access, '/me/playlists', {name:'Mis cazadas', public:false})).id;
+}
+
+async function yaEsta(access, id, uri) {
+  for (let offset = 0; ; offset += 50) {
+    const d = await api(access, `/playlists/${id}/items?limit=50&offset=${offset}`);
+    if (d.items.some(x => (x.item || x.track)?.uri === uri)) return true;
+    if (!d.next) return false;
+  }
+}
+
+async function grabar() {
+  const stream = await navigator.mediaDevices.getUserMedia({audio:true});
+  const rec = new MediaRecorder(stream);
+  const parts = [];
+  rec.ondataavailable = e => parts.push(e.data);
+  const fin = new Promise(ok => rec.onstop = ok);
+  rec.start();
+  await new Promise(ok => setTimeout(ok, 9000));
+  rec.stop();
+  await fin;
+  stream.getTracks().forEach(t => t.stop());
+  return new Blob(parts, {type: rec.mimeType});
+}
+
+$('cazar').onclick = async () => {
+  if (!store.refresh || !store.audd) { $('ajustes').open = true; return say('Primero conecta en Ajustes.'); }
+  $('cazar').disabled = true;
+  try {
+    say('Escuchando…');
+    const audio = await grabar();
+    say('Buscando…');
+    const form = new FormData();
+    form.append('api_token', store.audd);
+    form.append('return', 'spotify');
+    form.append('file', audio, 'audio');
+    const d = await (await fetch('https://api.audd.io/', {method:'POST', body:form})).json();
+    if (d.status !== 'success') throw Error(d.error?.error_message || 'AudD ha fallado.');
+    if (!d.result) return say('No la he reconocido. Acerca el móvil y prueba otra vez.');
+    const {artist, title} = d.result;
+    const access = await token({grant_type:'refresh_token', refresh_token:store.refresh});
+    let uri = d.result.spotify?.uri;
+    if (!uri) {
+      const q = new URLSearchParams({type:'track', limit:1, q:`${title} ${artist}`});
+      uri = (await api(access, '/search?' + q)).tracks.items[0]?.uri;
+    }
+    if (!uri) return say(`${title}, de ${artist}, no está en Spotify.`);
+    const id = await playlist(access);
+    if (await yaEsta(access, id, uri)) return say(`${title}, de ${artist}, ya estaba en la lista.`);
+    await api(access, `/playlists/${id}/items`, {uris:[uri]});
+    say(`Guardada: ${title}, de ${artist}.`);
+  } catch (e) {
+    say(e.message);
+  } finally {
+    $('cazar').disabled = false;
+  }
+};
+</script>
+</body>
+</html>
