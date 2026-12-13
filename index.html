@@ -97,7 +97,7 @@ async function yaEsta(access, id, uri) {
 }
 
 async function grabar() {
-  const stream = await navigator.mediaDevices.getUserMedia({audio:true});
+      const stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:false}});
   const rec = new MediaRecorder(stream);
   const parts = [];
   rec.ondataavailable = e => parts.push(e.data);
